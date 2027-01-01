@@ -1,7 +1,9 @@
-# STRATA — Full Architecture & Contracts Specification (v0.2)
+# STRATA — Full Architecture, Security & Contracts Specification (v0.2)
 
-**Status:** Architectural Baseline v0.2 + Execution & Resource Contracts v0.1  
-**Scope:** Fundamental architecture of STRATA OS, layer boundaries, security model, compiler/toolchain integration, and normative contracts for resources, memory, and execution.
+**Status:** Architectural Baseline v0.2 + Execution & Resource Contracts v0.1 + Implementation Roadmap  
+**Scope:** Fundamental architecture of STRATA OS, layer boundaries, rootless security model, AI-resilient hardening, Strata compiler/PTX toolchain integration, normative resource/execution contracts, and phased implementation plan.
+
+---
 
 ## 0. Normative Conventions & Core Invariant
 
@@ -13,22 +15,26 @@ In the contract specification sections of this document, the key words **MUST**,
 
 *Resource Availability*, *Execution Authority*, and *Data Ownership* are three distinct concepts. They **MUST NOT** be represented by a single state, a single counter, or a single capability.
 
+---
+
 ## 1. Vision & Design Principles
 
 STRATA is designed as a hardware-first computing system built around a layered architecture. Its goal is not to reproduce the structure of conventional operating systems, but to establish a coherent model in which hardware, resources, execution, data, and communication form a unified foundation for local, accelerated (GPU/NPU), and distributed workloads.
 
 ### Ten Design Principles
 
- 1. **Hardware-First** — physical hardware capabilities and limitations are first-class design inputs, not details hidden behind leaky abstractions.
- 2. **Layer Independence** — lower layers **MUST NOT** depend on higher-layer implementations or policies.
- 3. **Explicit Contracts** — every cross-layer interaction is governed by an explicit contract defining operations, ownership, authority, costs, and failure semantics.
- 4. **Security by Construction** — security enforcement is built into the foundation and runtime, not attached as an optional subsystem.
- 5. **Resource Awareness** — scheduling and data placement account for physical topology, transfer costs, and hardware constraints.
- 6. **Native Execution** — native execution without unnecessary abstraction overhead is a first-class system capability.
- 7. **Distributed by Design** — local and remote resources belong to one conceptual model while preserving explicit differences in latency, cost, and failure semantics.
- 8. **Minimal Complexity** — every layer and abstraction must justify its existence; the Trusted Computing Base (TCB) is kept minimal.
- 9. **Predictability** — resource usage, authority lifetimes, and failure handling have defined, deterministic semantics.
+1. **Hardware-First** — physical hardware capabilities and limitations are first-class design inputs, not details hidden behind leaky abstractions.
+2. **Layer Independence** — lower layers **MUST NOT** depend on higher-layer implementations or policies.
+3. **Explicit Contracts** — every cross-layer interaction is governed by an explicit contract defining operations, ownership, authority, costs, and failure semantics.
+4. **Security by Construction** — security enforcement is built into the foundation and runtime, not attached as an optional subsystem.
+5. **Resource Awareness** — scheduling and data placement account for physical topology, transfer costs, and hardware constraints.
+6. **Native Execution** — native execution without unnecessary abstraction overhead is a first-class system capability.
+7. **Distributed by Design** — local and remote resources belong to one conceptual model while preserving explicit differences in latency, cost, and failure semantics.
+8. **Minimal Complexity** — every layer and abstraction must justify its existence; the Trusted Computing Base (TCB) is kept minimal.
+9. **Predictability** — resource usage, authority lifetimes, and failure handling have defined, deterministic semantics.
 10. **Extensibility** — new hardware architectures, accelerators, and higher-level services can be introduced without destabilizing the foundation.
+
+---
 
 ## 2. Layered Architecture (v0.2)
 
@@ -40,8 +46,8 @@ Layers represent **logical responsibility boundaries**, not a mandate to separat
 | ----- | ----- | ----- |
 | **4** | **Application & Experience** | Native applications, user environments, interfaces, declarative constraints, and placement hints |
 | **3** | **System Services** | Identity, authentication & authorization, networking, routing, discovery, encryption, data & database services, optional multi-domain transactions, high-level device services (display, audio, input) |
-| **2** | **System Runtime** | Execution coordination, guarantee-aware scheduling, `MemoryRegion` management, capability enforcement, `Lease` management, single-domain write atomicity |
-| **1C** | **Execution Primitives** | **CPU-only contexts:** context creation and switching, address spaces, privilege modes, exception handling |
+| **2** | **System Runtime** | Execution coordination, guarantee-aware scheduling, `MemoryRegion` management, capability enforcement, `Lease` management, single-domain write atomicity, probing circuit breakers |
+| **1C** | **Execution Primitives** | **CPU-only contexts:** context creation and switching, address spaces, privilege modes, exception handling, hardware CFI / shadow stack support |
 | **1B** | **Machine Primitives** | Four primitive domains: **Data & Memory**, **Resource**, **Device I/O**, **Communication Primitives** |
 | **1A** | **Machine Core** | Machine initialization and boot, interrupts, monotonic clocks, MMU, hardware memory protection, fundamental synchronization barriers |
 | **0** | **Physical Hardware** | Physical CPUs, accelerators (GPU/NPU), RAM/VRAM, persistent storage, controllers, and devices |
@@ -55,32 +61,36 @@ Layers represent **logical responsibility boundaries**, not a mandate to separat
 ### 2.3 Detailed Foundation Scope (Layer 1)
 
 * **1A · Machine Core:** Boot and initialization, CPU privilege levels, interrupt controllers, monotonic clocks, MMU and hardware page protection, low-level synchronization primitives.
-* **1B · Data & Memory Primitives:** Physical and virtual addressing, page mapping and unmapping (including TLB shootdown), fundamental access across memory types (RAM, VRAM, storage).
+* **1B · Data & Memory Primitives:** Physical and virtual addressing, page mapping and unmapping (including TLB shootdown), mandatory memory scrubbing, fundamental access across memory types (RAM, VRAM, storage).
 * **1B · Resource Primitives:** Discovery and reporting of physical resources, topology (NUMA, PCIe), and `HardwareGuaranteeProfile` capabilities without making allocation policy decisions.
 * **1B · Device I/O:** Universal device access primitives: MMIO registers, device interrupt routing, DMA control, and IOMMU isolation. *Contains no display, graphics, audio, or UI drivers.*
-* **1B · Communication Primitives:** Local lock-free queues and buffers, atomic queue operations, interrupt-backed event signals from `1A`, and handle passing. *Has no knowledge of tasks, processes, schedulers, or networking.*
+* **1B · Communication Primitives:** Local lock-free queues and buffers, atomic queue operations, interrupt-backed event signals from `1A`, append-only telemetry rings, and handle passing. *Has no knowledge of tasks, processes, schedulers, or networking.*
 * **1C · Execution Primitives:** Strictly CPU execution contexts (creation, switching, address spaces, exception handling). GPU/NPU command submission and driver logic operate in higher layers (`L2/L3`) via `1B Device I/O`.
 
-### 2.4 Cross-Layer Mechanisms & Strata Compiler / Toolchain Integration
+### 2.4 Strata Compiler, Toolchain & Existing PTX Backend Integration
 
-* **Observability:** Each layer exposes structured state, metrics, and failure diagnostics without imposing a single centralized monitoring model.
-* **Recovery:** There is no single universal recovery mechanism; each layer defines which states can be restored, retried, or safely discarded.
-* **Strata Compiler & Toolchain Ecosystem:** Unlike conventional operating systems constrained by legacy C/POSIX ABIs, STRATA OS is co-designed with the **Strata compiler and toolchain** (layered nanopass lowering pipeline `Core 8 → Core 0`, unified arena and Perceus-style slab RC memory model, explicit `AoS/SoA` data layouts, zero internal FFI, and `xray` lowering observability). This enables direct, static-to-runtime contract alignment:
-  * **Static Effect & Capability Verification:** Because the compiler has no unverified internal FFI, dedicated nanopass stages **SHOULD** statically verify function compliance with the declared `Effect Model` (e.g., rejecting unauthorized I/O or shared-write operations in `Pure` artifacts) and derive required `capabilities` and `atomic_ops`.
-  * **Ownership Alignment:** Compiler-level distinction between unique ownership (`rc == 1`, in-place reuse) and shared ownership (`rc > 1`) maps directly onto runtime `ExclusiveWrite` (`PrivateRW`) and immutable `SharedRO` (`Snapshot`) semantics.
-  * **Layout-Aware Zero-Copy Transfers:** Explicit `AoS/SoA` memory layouts and arena boundaries map cleanly onto `MemoryRegion` descriptors, preserving alignment required by `SharedAtomic` and enabling zero-copy transfers across CPU, GPU, and remote nodes.
-  * **Accelerator Code Generation:** Rather than embedding vendor GPU drivers in `L1`, the lowering pipeline **MAY** target portable accelerator IRs (e.g., SPIR-V, PTX) dispatched by `L2/L3` through `1B Device I/O`.
-  * **End-to-End Observability (`xray`):** Compiler lowering diagnostics (`xray`) extend naturally into runtime observability by exposing the exact `ExecutionRequest`, `MemoryRegion`, and `HardwareGuaranteeProfile` contracts emitted for `L2`.
+Unlike conventional operating systems constrained by legacy C/POSIX ABIs, STRATA OS is co-designed with the existing **Strata compiler and toolchain** (layered nanopass lowering pipeline `Core 8 → Core 0`, unified arena and Perceus-style slab RC memory model, explicit `AoS/SoA` data layouts, zero internal FFI, `xray` lowering observability, and an **existing PTX code generator**).
 
-## 3. Security Architecture & Guarantee Profiles
+* **Multi-Target Artifacts (CPU + PTX):** A single verified Strata artifact can bundle both native CPU code (`Core 0`) and GPU kernels (`PTX`) generated from the same IR, allowing the `L2` scheduler to dispatch workloads across CPU, local GPU, or remote nodes seamlessly.
+* **Static Effect & Capability Verification:** Dedicated nanopass stages **SHOULD** statically verify function compliance with the declared `Effect Model` (e.g., rejecting unauthorized I/O or shared-write operations in `Pure` artifacts) and derive required `capabilities` and `atomic_ops`.
+* **Ownership Alignment:** Compiler-level distinction between unique ownership (`rc == 1`, in-place reuse) and shared ownership (`rc > 1`) maps directly onto runtime `ExclusiveWrite` (`PrivateRW`) and immutable `SharedRO` (`Snapshot`) semantics.
+* **Layout-Aware Zero-Copy Transfers & PTX Memory Model:** Explicit `AoS/SoA` layouts map cleanly onto `MemoryRegion` descriptors for coalesced GPU access (`DeviceBound`). PTX memory scopes (`.gpu`, `.sys`) and orderings (`.relaxed`, `.acq_rel`) map directly onto `AtomicCapabilityProfile`.
+* **Hosted vs. Bare-Metal GPU Execution Path:**
+  * *Hosted L2 Prototype (Linux/Windows):* An isolated `L2/L3` binding loads Strata-generated PTX directly via the **CUDA Driver API** (`cuModuleLoadData`, `cuLaunchKernel`), mapping `DeviceBound / Draining` to pinned memory and CUDA streams/events.
+  * *Bare-Metal STRATA OS:* Because PTX is a virtual ISA, bare-metal execution requires a PTX-to-SASS lowering stage and an isolated `L2/L3` driver managing GPU command queues and firmware via `1B Device I/O`.
+* **End-to-End Observability (`xray`):** Compiler lowering diagnostics (`xray`) extend into runtime observability by exposing the exact `ExecutionRequest`, `MemoryRegion`, and `HardwareGuaranteeProfile` contracts emitted for `L2`.
+
+---
+
+## 3. Security Architecture, Rootless Model & AI-Resilient Hardening
 
 STRATA strictly separates **security enforcement mechanisms** (`L1`, `L2`) from **identity and authorization policies** (`L3`).
 
 ### 3.1 Separation of Security Concerns
 
-1. **L1 (Machine Foundation):** Provides hardware-backed isolation primitives (MMU, privilege separation, IOMMU/DMA protection). **MUST NOT** depend on application policies or certificates.
-2. **L2 (System Runtime):** Enforces context isolation, `MemoryRegion` mappings, granted `capabilities`, `Lease` lifetimes, and `FencingToken` barriers.
-3. **L3 (System Services):** Manages user, application, device, service, and node identities, authentication, authorization policies, capability issuance, and network cryptography.
+1. **L1 (Machine Foundation):** Provides hardware-backed isolation primitives (MMU, privilege separation, IOMMU/DMA protection, mandatory scrubbing). **MUST NOT** depend on application policies or certificates.
+2. **L2 (System Runtime):** Enforces context isolation, `MemoryRegion` mappings, granted `capabilities`, `Lease` lifetimes, `FencingToken` barriers, and probing circuit breakers.
+3. **L3 (System Services):** Manages user, application, device, service, and node identities, authentication, authorization policies, capability issuance, remote attestation, and network cryptography.
 
 ### 3.2 Six Security Principles
 
@@ -91,7 +101,28 @@ STRATA strictly separates **security enforcement mechanisms** (`L1`, `L2`) from 
 * **Non-Escalation:** Moving execution to another device or remote node **MUST NOT** increase its permissions.
 * **Enforcement:** Higher-layer policies **MUST NOT** disable or bypass fundamental protection mechanisms in `L1/L2`.
 
-### 3.3 Hardware Guarantee Profiles
+### 3.3 Rootless Administration & Bootstrapping
+
+STRATA **MUST NOT** implement a global superuser (`root` / `SYSTEM`) with ambient authority over the entire machine.
+
+* **One-Time Bootstrapping (`Init`):** At machine startup, `1A Machine Core` hands initial hardware capabilities to a minimal bootstrap component (`Init`). `Init` partitions these into narrow, disjoint capabilities (e.g., NIC `Device I/O` to the network service, storage controller to the storage service, read-only telemetry to diagnostics), launches `L2` and core `L3` services, and then **destroys its root capability and terminates**.
+* **Role-Based System Management:** Administrative actions are split into isolated roles (e.g., terminating an `ExecutionRequest` or issuing `Revoked` does not grant read access to its `MemoryRegion`).
+* **Foundation Updates:** Modifying `L1/L2` or root trust policies is performed via cryptographically signed images verified at boot (TPM / owner key) or a dedicated recovery mode, never via runtime privilege escalation.
+
+### 3.4 AI-Resilient Security Hardening
+
+To counter automated, AI-assisted vulnerability discovery, exploit synthesis, and rapid probing, STRATA embeds deterministic hardening mechanisms directly into `L1–L3` and the toolchain boundary (without placing non-deterministic ML models inside the TCB):
+
+1. **Proof-Carrying `Core 0` Verifier (Toolchain / `L2`):** A small, independent verifier at artifact load time checks type safety, `Pure` effect constraints, stack bounds, and signatures—removing the full compiler optimizer from the TCB.
+2. **Capability-Gated High-Resolution Timers (`L1A / L2`):** To mitigate statistical side-channel oracles (cache, `SharedAtomic`, Spectre), execution contexts (especially `Pure`) **MUST NOT** access high-resolution CPU cycle counters (`RDTSC`/`CNTVCT`) without an explicit timing capability; by default they receive coarse or jittered time.
+3. **L2 Fault & Probing Circuit Breakers (`L2`):** `L2` tracks deterministic anomaly budgets per context and per `WriteAuthorityGrant` (`StaleToken` rejections, invalid capability attempts, page faults, `Lease` violations). Exceeding a threshold **MUST** automatically trigger `Revoked` and `Fencing`.
+4. **Hardware CFI, Shadow Stack & Per-Node Diversification (`1C / Core 0`):** `1C` enforces separate MMU-protected shadow stacks and hardware CFI (PAC/CET where available); the loader diversifies memory layout per node so an exploit synthesized for Node A does not transfer automatically to Node B.
+5. **Cryptographic Remote Attestation (`L3 → L2`):** Before registering a remote `ResourceBinding`, `L3` **SHOULD** verify hardware attestation (TPM/TEE, `L1/L2` image hash, IOMMU state). Unattested nodes are downgraded to the lowest trust profile.
+6. **Mandatory Scrubbing (`1B Memory`):** Transitions `Releasing → Released` and `DeviceBound → Draining → Unbound` (including CPU registers and VRAM buffers after PTX kernels) **MUST** zero memory before reuse.
+7. **Tamper-Evident Observability (`1B / L2`):** Security events (`Revoked`, `StaleToken` spikes, `Poisoned`, circuit-breaker trips) are written to an append-only ring in `1B` that no `L4` application or standard `L3` service can erase.
+8. **Ephemeral Execution Contexts (`L2`):** Sensitive workloads **MAY** run in single-request ephemeral contexts that destroy and scrub all temporary `MemoryRegion`s immediately upon completion, denying persistent footholds for reconnaissance.
+
+### 3.5 Hardware Guarantee Profiles
 
 Every local resource (`1B Resource`) and remote target (`ResourceDescriptor`) **MUST** declare its hardware guarantee profile:
 
@@ -101,6 +132,7 @@ HardwareGuaranteeProfile {
     dma_isolation:       None | IOMMU_Page | IOMMU_PASID
     execution_isolation: None | PrivilegeRings | HardwareEnclave
     crypto_support:      None | Accelerated | HardwareRootOfTrust
+    attestation_level:   None | Software | HardwareTPM_TEE
     atomic_capabilities: AtomicCapabilityProfile
 }
 
@@ -113,6 +145,8 @@ AtomicCapabilityProfile {
 ```
 
 **Scheduler Rule (`L2`):** Before evaluating performance or placement hints, the scheduler **MUST** filter out all targets whose `HardwareGuaranteeProfile` fails to satisfy the minimum requirements in `ExecutionRequest.guarantee_profile`.
+
+---
 
 ## 4. Normative Specification: Execution & Resource Contracts (v0.1)
 
@@ -128,10 +162,9 @@ To decouple remote discovery from runtime scheduling, `L2` distinguishes two obj
 | Event | Initiator | Normative Requirement |
 | ----- | ----- | ----- |
 | **`Stale / Degraded`** | `L2` (transport failure, missed heartbeat) | `L2` **MUST** remove the `ResourceBinding` from the scheduler (no new dispatches), allow existing `Lease`s to expire, and emit a status event to `L3`. |
-| **`Revoked`** | `L3 → L2` (trust loss, revoked certificate) | `L2` on the detecting node **MUST** immediately block the `ResourceBinding` and invalidate local transfer capabilities. `L3` initiates revocation propagation. |
+| **`Revoked`** | `L3 → L2` (trust loss, revoked certificate) or `L2` (probing circuit breaker) | `L2` on the detecting node **MUST** immediately block the `ResourceBinding` and invalidate local transfer capabilities. `L3` initiates revocation propagation. |
 
-> **Local Revocation Rule:** *Revocation MUST be enforced locally, even when remote revocation notification cannot be delivered.*
->
+> **Local Revocation Rule:** *Revocation MUST be enforced locally, even when remote revocation notification cannot be delivered.*  
 > Remote nodes **MUST** rely on local `Lease` expiration, local trust rules, and `FencingToken` barriers. Upon reconnecting after a network partition, a remote node **MUST** re-verify its authority before resuming operations.
 
 ### 4.2 Write-Authority Domain, Domain Epoch Store & WriteAuthorityGrant
@@ -213,7 +246,7 @@ WriteAuthorityGrant {
 
 #### Cross-Dimensional Normative Invariants
 
-1. **Irreversibility of `Released`:** Transitioning `Releasing → Released` **MUST** require `Device Binding == Unbound`, removal of all CPU mappings (including TLB shootdown), and zero active `Snapshot` references. Once `Released`, a `region_id` **MUST NOT** be reused.
+1. **Irreversibility of `Released`:** Transitioning `Releasing → Released` **MUST** require `Device Binding == Unbound`, removal of all CPU mappings (including TLB shootdown), mandatory memory scrubbing, and zero active `Snapshot` references. Once `Released`, a `region_id` **MUST NOT** be reused.
 2. **Containment of `Poisoned`:** If a hardware fault (ECC), interrupted DMA transfer, or unbuffered write failure compromises integrity, `Integrity` **MUST** transition to `Poisoned`. `Poisoned` **MUST** immediately block all new reads, writes, and device bindings. A region **MUST NOT** silently return to `Valid`; recovery requires `Device Binding == Unbound` and an explicit `scrub / recover` operation from `L2/L3`, or transition to `Releasing → Released`.
 3. **DMA/IOMMU Safety:** Changing `Access Mode` while `Device Binding == Bound` **MUST NOT** occur without first completing `Draining → Unbound` or performing an atomic IOMMU permission reconfiguration.
 4. **Snapshot Immutability:** A `SharedRO` region pinned to a `Snapshot(v)` **MUST NOT** transition to `PrivateRW` or `SharedAtomic` while any snapshot reference remains active.
@@ -235,7 +268,7 @@ STRATA separates **what side effects an operation can produce** from **what inpu
 
 | Mode | Enforcement (`L2` / `L3` / Strata Toolchain) | `L2` Behavior on `Uncertain` |
 | ----- | ----- | ----- |
-| **`Pure`** | Statically verified by Strata compiler nanopass + enforced by capability absence (`ReadOnly` inputs, private output buffer, zero `Device I/O` or shared-write capabilities). | Safe to auto-retry **only if** `Input Consistency` guarantees deterministic input (e.g., `Snapshot(v)`) or policy explicitly permits non-deterministic retry. |
+| **`Pure`** | Statically verified by Strata compiler nanopass + independent `Core 0` verifier + enforced by capability absence (`ReadOnly` inputs, private output buffer, zero `Device I/O` or shared-write capabilities). | Safe to auto-retry **only if** `Input Consistency` guarantees deterministic input (e.g., `Snapshot(v)`) or policy explicitly permits non-deterministic retry. |
 | **`Idempotent`** | Enforced at the write boundary via `fencing_token` overwrite or `(request_id, operation_hash)` deduplication. | May auto-retry with a new `attempt_id` and updated `fencing_token` (or same `request_id`). |
 | **`Transactional`** | Writes go to an isolated `Staging` buffer; atomic commit within a **single `Write-Authority Domain`** requires a valid `fencing_token`. | Must fence/invalidate the previous generation before launching a retry. |
 | **`NonRepeatable`** | Default mode whenever raw `Device I/O`, unmediated external channels, or irreversible side effects are permitted. | **MUST NOT** auto-retry. `L2` escalates `Uncertain` to `L3/L4`. |
@@ -263,7 +296,7 @@ Logical structure of an execution request (wire representations may vary by laye
 ExecutionRequest {
     request_id:        RequestId            // Stable across retries (deduplication & correlation)
     attempt_id:        AttemptId            // Unique per execution attempt (staging & diagnostics)
-    operation:         OperationRef         // Code artifact / entry point to execute
+    operation:         OperationRef         // Multi-target artifact (Core 0 CPU / PTX GPU)
     data_regions:      List<DataRegionAccess>
     constraints:       ResourceConstraints  // Hardware, memory, and latency requirements
     guarantee_profile: HardwareGuaranteeProfile
@@ -290,11 +323,42 @@ DataRegionAccess {
   3. `Snapshot` (immutable `SharedRO` input pinning).
 * **Multi-Domain Transactions (`L3`):** Protocols such as **2PC**, **Saga**, **MVCC**, or **CRDT** are **optional, interchangeable `L3` System Services**, never mandatory components of STRATA Core. Each `L3` transaction service **MUST** explicitly declare its own failure and isolation semantics.
 
+---
+
 ## 5. Reference Scenario Verification (`CPU → GPU → Remote`)
 
 The v0.2 architecture has been verified against an end-to-end heterogeneous workload without introducing cyclic dependencies:
 
 1. **Authority Issuance (`L4 → L3 → L2`):** `L3` authenticates the application and issues scoped `capabilities` and `WriteAuthorityGrant`s downward into `L2`. `L1` never sees identities or policies.
-2. **Placement & Scheduling (`L2 → 1B`):** `L3` registers remote nodes downward into `L2` as `ResourceDescriptor`s. `L2` filters all candidates by `HardwareGuaranteeProfile` first, then selects CPU, local GPU, or a remote node based on load and data transfer cost.
+2. **Placement & Scheduling (`L2 → 1B`):** `L3` registers attested remote nodes downward into `L2` as `ResourceDescriptor`s. `L2` filters all candidates by `HardwareGuaranteeProfile` first, then selects CPU (`Core 0`), local GPU (`PTX`), or a remote node based on load and data transfer cost.
 3. **Data Movement:** Local GPU transfers use `1B Device I/O` with IOMMU pinned exclusively to the target `MemoryRegion`. Remote transfers pass a zero-copy `MemoryRegion` handle and scoped capability via a `1B Communication` channel to an `L3` transport service, which handles encryption and networking.
 4. **Remote Enforcement & Partition Recovery:** On a remote node, `L3` verifies delegation and `Non-Escalation`, then submits local capabilities downward to `L2`. If the remote node becomes unreachable, `L3` reports `Unavailable` or `Uncertain` to `L2`; `Lease` expiration aborts the remote context, and `FencingToken` at the commit point guarantees that stale/zombie writes are rejected as `StaleToken`.
+
+---
+
+## 6. Implementation Roadmap & Action Checklist
+
+### Phase 0 — Repository Hygiene (`Strata` Compiler)
+- [ ] Manually inspect `git show 28fb15c` in `compiler/src/40_stmt_fn.core` (verify the `+18/-17` diff and replace fragile `g_tok_i + 1` indexing).
+- [ ] Run a negative `E2002` test under `--ir-pipeline` to confirm whether first-character truncation in `31_diag.core:488` is truly resolved or only masked.
+- [ ] Harden coding-agent workflow: add anti-loop rules to `AGENTS.md` / `CLAUDE.md` (separate *Review* from *Fix*, forbid commits during review) and add a tool-call repetition circuit breaker to the harness.
+
+### Phase 1 — Contract ABI & Specification Freeze
+- [ ] Define the concrete binary/metadata ABI between Strata compiler output (`Core 0` + `PTX`) and `L2` (`SoA` layouts, `Effect Model` declarations, required `AtomicCapabilityProfile`).
+
+### Phase 2 — Compiler Hardening as a TCB Boundary
+- [ ] Build a minimal, independent **`Core 0` verifier** (type safety, `Pure` effect enforcement, stack bounds) decoupled from compiler optimization passes.
+- [ ] Add a lowering pass emitting `ExecutionRequest` and `DataRegionAccess` descriptors directly from Strata source code.
+- [ ] Introduce **CPU vs. PTX differential fuzzing** on `Pure` functions and targeted **mutation testing** on TCB boundaries (`rc == 1` slab RC reuse path, `Pure` verification).
+
+### Phase 3 — Deterministic Simulator & Hosted L2 Vertical Slice
+- [ ] Build a **deterministic fault-injection simulator** (seed-reproducible) for `L2` state machines: `Write-Authority Domain` (`ExclusiveWrite` / `SharedAtomic`), 4-dimensional `MemoryRegion`, `Lease`, `FencingToken`, `Domain Epoch Store`, and local `Revoked`.
+- [ ] Implement a thin **Hosted L2 Runtime** over the host OS with three active `ResourceBinding`s:
+  1. Local CPU (`Core 0`),
+  2. Local GPU (existing `PTX` backend loaded via CUDA Driver API),
+  3. Remote node (second process connected via an `L3` transport service).
+- [ ] Execute the end-to-end `CPU → GPU → Remote` test under injected faults: network partition, `Lease` expiration, late `Commit` (`StaleToken`), DMA interruption (`Poisoned`), and `Revoked`.
+
+### Phase 4 — Bare-Metal Foundation (Post-Contract Verification)
+- [ ] Implement minimal `1A / 1B / 1C` and rootless `Init` bootstrapping on **QEMU + VirtIO** (`virtio-net`, `virtio-blk`, `virtio-gpu`).
+- [ ] Port the verified `L2` runtime and core `L3` services (networking, discovery, identity, optional multi-domain transactions) onto the bare-metal foundation.
