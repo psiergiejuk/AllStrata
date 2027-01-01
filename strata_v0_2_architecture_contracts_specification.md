@@ -1,9 +1,7 @@
 # STRATA — Full Architecture & Contracts Specification (v0.2)
 
 **Status:** Architectural Baseline v0.2 + Execution & Resource Contracts v0.1  
-**Scope:** Fundamental architecture of STRATA OS, layer boundaries, security model, and normative contracts for resources, memory, and execution.
-
----
+**Scope:** Fundamental architecture of STRATA OS, layer boundaries, security model, compiler/toolchain integration, and normative contracts for resources, memory, and execution.
 
 ## 0. Normative Conventions & Core Invariant
 
@@ -15,26 +13,22 @@ In the contract specification sections of this document, the key words **MUST**,
 
 *Resource Availability*, *Execution Authority*, and *Data Ownership* are three distinct concepts. They **MUST NOT** be represented by a single state, a single counter, or a single capability.
 
----
-
 ## 1. Vision & Design Principles
 
 STRATA is designed as a hardware-first computing system built around a layered architecture. Its goal is not to reproduce the structure of conventional operating systems, but to establish a coherent model in which hardware, resources, execution, data, and communication form a unified foundation for local, accelerated (GPU/NPU), and distributed workloads.
 
 ### Ten Design Principles
 
-1. **Hardware-First** — physical hardware capabilities and limitations are first-class design inputs, not details hidden behind leaky abstractions.
-2. **Layer Independence** — lower layers **MUST NOT** depend on higher-layer implementations or policies.
-3. **Explicit Contracts** — every cross-layer interaction is governed by an explicit contract defining operations, ownership, authority, costs, and failure semantics.
-4. **Security by Construction** — security enforcement is built into the foundation and runtime, not attached as an optional subsystem.
-5. **Resource Awareness** — scheduling and data placement account for physical topology, transfer costs, and hardware constraints.
-6. **Native Execution** — native execution without unnecessary abstraction overhead is a first-class system capability.
-7. **Distributed by Design** — local and remote resources belong to one conceptual model while preserving explicit differences in latency, cost, and failure semantics.
-8. **Minimal Complexity** — every layer and abstraction must justify its existence; the Trusted Computing Base (TCB) is kept minimal.
-9. **Predictability** — resource usage, authority lifetimes, and failure handling have defined, deterministic semantics.
+ 1. **Hardware-First** — physical hardware capabilities and limitations are first-class design inputs, not details hidden behind leaky abstractions.
+ 2. **Layer Independence** — lower layers **MUST NOT** depend on higher-layer implementations or policies.
+ 3. **Explicit Contracts** — every cross-layer interaction is governed by an explicit contract defining operations, ownership, authority, costs, and failure semantics.
+ 4. **Security by Construction** — security enforcement is built into the foundation and runtime, not attached as an optional subsystem.
+ 5. **Resource Awareness** — scheduling and data placement account for physical topology, transfer costs, and hardware constraints.
+ 6. **Native Execution** — native execution without unnecessary abstraction overhead is a first-class system capability.
+ 7. **Distributed by Design** — local and remote resources belong to one conceptual model while preserving explicit differences in latency, cost, and failure semantics.
+ 8. **Minimal Complexity** — every layer and abstraction must justify its existence; the Trusted Computing Base (TCB) is kept minimal.
+ 9. **Predictability** — resource usage, authority lifetimes, and failure handling have defined, deterministic semantics.
 10. **Extensibility** — new hardware architectures, accelerators, and higher-level services can be introduced without destabilizing the foundation.
-
----
 
 ## 2. Layered Architecture (v0.2)
 
@@ -43,7 +37,7 @@ Layers represent **logical responsibility boundaries**, not a mandate to separat
 ### 2.1 Layer Structure
 
 | Layer | Name | Responsibility |
-|---|---|---|
+| ----- | ----- | ----- |
 | **4** | **Application & Experience** | Native applications, user environments, interfaces, declarative constraints, and placement hints |
 | **3** | **System Services** | Identity, authentication & authorization, networking, routing, discovery, encryption, data & database services, optional multi-domain transactions, high-level device services (display, audio, input) |
 | **2** | **System Runtime** | Execution coordination, guarantee-aware scheduling, `MemoryRegion` management, capability enforcement, `Lease` management, single-domain write atomicity |
@@ -67,13 +61,16 @@ Layers represent **logical responsibility boundaries**, not a mandate to separat
 * **1B · Communication Primitives:** Local lock-free queues and buffers, atomic queue operations, interrupt-backed event signals from `1A`, and handle passing. *Has no knowledge of tasks, processes, schedulers, or networking.*
 * **1C · Execution Primitives:** Strictly CPU execution contexts (creation, switching, address spaces, exception handling). GPU/NPU command submission and driver logic operate in higher layers (`L2/L3`) via `1B Device I/O`.
 
-### 2.4 Cross-Layer Mechanisms & Ecosystem
+### 2.4 Cross-Layer Mechanisms & Strata Compiler / Toolchain Integration
 
 * **Observability:** Each layer exposes structured state, metrics, and failure diagnostics without imposing a single centralized monitoring model.
 * **Recovery:** There is no single universal recovery mechanism; each layer defines which states can be restored, retried, or safely discarded.
-* **Toolchain & Artifacts:** The compiler and build tools belong to the STRATA ecosystem rather than the runtime. The toolchain preserves hardware awareness during compilation, produces verifiable artifacts, and **SHOULD** statically verify code compliance with its declared `Effect Model` (e.g., rejecting unauthorized I/O in `Pure` functions).
-
----
+* **Strata Compiler & Toolchain Ecosystem:** Unlike conventional operating systems constrained by legacy C/POSIX ABIs, STRATA OS is co-designed with the **Strata compiler and toolchain** (layered nanopass lowering pipeline `Core 8 → Core 0`, unified arena and Perceus-style slab RC memory model, explicit `AoS/SoA` data layouts, zero internal FFI, and `xray` lowering observability). This enables direct, static-to-runtime contract alignment:
+  * **Static Effect & Capability Verification:** Because the compiler has no unverified internal FFI, dedicated nanopass stages **SHOULD** statically verify function compliance with the declared `Effect Model` (e.g., rejecting unauthorized I/O or shared-write operations in `Pure` artifacts) and derive required `capabilities` and `atomic_ops`.
+  * **Ownership Alignment:** Compiler-level distinction between unique ownership (`rc == 1`, in-place reuse) and shared ownership (`rc > 1`) maps directly onto runtime `ExclusiveWrite` (`PrivateRW`) and immutable `SharedRO` (`Snapshot`) semantics.
+  * **Layout-Aware Zero-Copy Transfers:** Explicit `AoS/SoA` memory layouts and arena boundaries map cleanly onto `MemoryRegion` descriptors, preserving alignment required by `SharedAtomic` and enabling zero-copy transfers across CPU, GPU, and remote nodes.
+  * **Accelerator Code Generation:** Rather than embedding vendor GPU drivers in `L1`, the lowering pipeline **MAY** target portable accelerator IRs (e.g., SPIR-V, PTX) dispatched by `L2/L3` through `1B Device I/O`.
+  * **End-to-End Observability (`xray`):** Compiler lowering diagnostics (`xray`) extend naturally into runtime observability by exposing the exact `ExecutionRequest`, `MemoryRegion`, and `HardwareGuaranteeProfile` contracts emitted for `L2`.
 
 ## 3. Security Architecture & Guarantee Profiles
 
@@ -117,8 +114,6 @@ AtomicCapabilityProfile {
 
 **Scheduler Rule (`L2`):** Before evaluating performance or placement hints, the scheduler **MUST** filter out all targets whose `HardwareGuaranteeProfile` fails to satisfy the minimum requirements in `ExecutionRequest.guarantee_profile`.
 
----
-
 ## 4. Normative Specification: Execution & Resource Contracts (v0.1)
 
 ### 4.1 Resource Descriptor & Resource Binding
@@ -131,15 +126,13 @@ To decouple remote discovery from runtime scheduling, `L2` distinguishes two obj
 #### Invalidation & Local Enforcement of Revocation
 
 | Event | Initiator | Normative Requirement |
-|---|---|---|
+| ----- | ----- | ----- |
 | **`Stale / Degraded`** | `L2` (transport failure, missed heartbeat) | `L2` **MUST** remove the `ResourceBinding` from the scheduler (no new dispatches), allow existing `Lease`s to expire, and emit a status event to `L3`. |
 | **`Revoked`** | `L3 → L2` (trust loss, revoked certificate) | `L2` on the detecting node **MUST** immediately block the `ResourceBinding` and invalidate local transfer capabilities. `L3` initiates revocation propagation. |
 
 > **Local Revocation Rule:** *Revocation MUST be enforced locally, even when remote revocation notification cannot be delivered.*
 >
 > Remote nodes **MUST** rely on local `Lease` expiration, local trust rules, and `FencingToken` barriers. Upon reconnecting after a network partition, a remote node **MUST** re-verify its authority before resuming operations.
-
----
 
 ### 4.2 Write-Authority Domain, Domain Epoch Store & WriteAuthorityGrant
 
@@ -207,14 +200,12 @@ WriteAuthorityGrant {
              └──(unrecoverable domain state)──► [Quarantined] ──► [Retired]
 ```
 
----
-
 ### 4.3 Multi-Dimensional `MemoryRegion` Model
 
 `MemoryRegion` **MUST NOT** be modeled as a single flat state machine. Its state is defined by four orthogonal dimensions:
 
 | Dimension | Valid States | Meaning |
-|---|---|---|
+| ----- | ----- | ----- |
 | **Lifecycle** | `Allocated`, `Active`, `Releasing`, `Released` | Allocation lifecycle and `region_id` identity |
 | **Access Mode** | `PrivateRW`, `SharedRO`, `SharedAtomic` | Data access semantics |
 | **Device Binding** | `Unbound`, `Bound`, `Draining` | Hardware IOMMU / DMA mapping state |
@@ -228,8 +219,6 @@ WriteAuthorityGrant {
 4. **Snapshot Immutability:** A `SharedRO` region pinned to a `Snapshot(v)` **MUST NOT** transition to `PrivateRW` or `SharedAtomic` while any snapshot reference remains active.
 5. **Write-Domain Coupling:** `PrivateRW` **MUST** be backed by an active `ExclusiveWrite` grant; `SharedAtomic` **MUST** be backed by at least one active `SharedAtomic` grant in the domain's current generation.
 
----
-
 ### 4.4 Lease, Fencing & Commit Point Rule
 
 * **Monotonic Clock:** `Lease` expiration **MUST** be tracked exclusively using local monotonic clocks (never wall-clock time). Expiration instructs the executor to abort and release local resources, but **MUST NOT** be treated as proof that remote side effects have ceased.
@@ -238,17 +227,15 @@ WriteAuthorityGrant {
   2. If `token < min_accepted_token` or `token.epoch < min_accepted_epoch` → reject with `StaleToken` (hard failure, never `Uncertain`).
   3. Otherwise, advance `min_accepted_token` (as required by the domain mode), atomically apply the change within the domain, record `request_id`, and return `Committed`.
 
----
-
 ### 4.5 Effect Model, Input Consistency & Failure Semantics
 
 STRATA separates **what side effects an operation can produce** from **what input guarantees it requires for safe retry**.
 
 #### Effect Model
 
-| Mode | Enforcement (`L2` / `L3` / Toolchain) | `L2` Behavior on `Uncertain` |
-|---|---|---|
-| **`Pure`** | Enforced by capability absence: `ReadOnly` inputs, private output buffer, zero `Device I/O` or shared-write capabilities. | Safe to auto-retry **only if** `Input Consistency` guarantees deterministic input (e.g., `Snapshot(v)`) or policy explicitly permits non-deterministic retry. |
+| Mode | Enforcement (`L2` / `L3` / Strata Toolchain) | `L2` Behavior on `Uncertain` |
+| ----- | ----- | ----- |
+| **`Pure`** | Statically verified by Strata compiler nanopass + enforced by capability absence (`ReadOnly` inputs, private output buffer, zero `Device I/O` or shared-write capabilities). | Safe to auto-retry **only if** `Input Consistency` guarantees deterministic input (e.g., `Snapshot(v)`) or policy explicitly permits non-deterministic retry. |
 | **`Idempotent`** | Enforced at the write boundary via `fencing_token` overwrite or `(request_id, operation_hash)` deduplication. | May auto-retry with a new `attempt_id` and updated `fencing_token` (or same `request_id`). |
 | **`Transactional`** | Writes go to an isolated `Staging` buffer; atomic commit within a **single `Write-Authority Domain`** requires a valid `fencing_token`. | Must fence/invalidate the previous generation before launching a retry. |
 | **`NonRepeatable`** | Default mode whenever raw `Device I/O`, unmediated external channels, or irreversible side effects are permitted. | **MUST NOT** auto-retry. `L2` escalates `Uncertain` to `L3/L4`. |
@@ -262,16 +249,15 @@ STRATA separates **what side effects an operation can produce** from **what inpu
 #### Explicit Execution Outcomes
 
 Every execution attempt **MUST** terminate in one of four explicit outcomes:
+
 1. **`Done`** — execution completed and its output/commit is confirmed.
 2. **`Failed`** — execution deterministically failed without committing conflicting side effects (e.g., `StaleToken`, validation error).
 3. **`Unavailable`** — execution could not be dispatched or accepted by the target (no side effects occurred).
 4. **`Uncertain`** — execution was dispatched, but the outcome cannot be confirmed (e.g., network partition, target crash).
 
----
-
 ### 4.6 `ExecutionRequest` Contract
 
-Logical structure of an execution request (wire representations may vary by layer):
+Logical structure of an execution request (wire representations may vary by layer; artifacts emitted by the Strata toolchain **SHOULD** pre-populate `effect_model`, `data_regions` layout constraints, and required `atomic_ops`):
 
 ```text
 ExecutionRequest {
@@ -296,8 +282,6 @@ DataRegionAccess {
 }
 ```
 
----
-
 ### 4.7 Atomicity Boundary & Multi-Domain Transactions
 
 * **STRATA Core Guarantee (`L1–L2`):** Atomicity is strictly scoped to a **single `Write-Authority Domain`**. `L2` provides three foundational primitives:
@@ -305,8 +289,6 @@ DataRegionAccess {
   2. `Stage / Commit` (isolated staging buffers held in `Prepared` state within a `Lease`),
   3. `Snapshot` (immutable `SharedRO` input pinning).
 * **Multi-Domain Transactions (`L3`):** Protocols such as **2PC**, **Saga**, **MVCC**, or **CRDT** are **optional, interchangeable `L3` System Services**, never mandatory components of STRATA Core. Each `L3` transaction service **MUST** explicitly declare its own failure and isolation semantics.
-
----
 
 ## 5. Reference Scenario Verification (`CPU → GPU → Remote`)
 
