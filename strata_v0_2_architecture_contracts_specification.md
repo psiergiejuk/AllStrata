@@ -1,8 +1,8 @@
 # STRATA — Full Architecture, Security, Storage & Contracts Specification (v0.2)
 
-**Status:** Architectural Baseline v0.2 + Execution & Resource Contracts v0.1 + Storage & Identity Extensions + Ordered Implementation Plan
+**Status:** Architectural Baseline v0.2 + Execution & Resource Contracts v0.1 + Storage & Identity Extensions + Agile Vertical Slice Plan
 
-**Scope:** Fundamental architecture of STRATA OS, layer boundaries, rootless security model, AI-resilient hardening, hardware USB authentication & session hotswap, filesystem-less raw storage & native database engine, Strata compiler/PTX toolchain integration, normative resource/execution contracts, and ordered implementation tasks.
+**Scope:** Fundamental architecture of STRATA OS, layer boundaries, rootless security model, AI-resilient hardening, hardware USB authentication & session hotswap, filesystem-less raw storage & native database engine, Strata compiler/PTX toolchain integration, normative resource/execution contracts, monorepo structure, and Agile TDD vertical-slice implementation plan.
 
 ## 0. Normative Conventions & Core Invariant
 
@@ -78,23 +78,25 @@ Layers represent **logical responsibility boundaries**, not a mandate to separat
 
 * **1C · Execution Primitives:** Strictly CPU execution contexts (creation, switching, address spaces, exception handling). GPU/NPU command submission and driver logic operate in higher layers (`L2/L3`) via `1B Device I/O`.
 
-### 2.4 Strata Compiler, Toolchain & Existing PTX Backend Integration
+### 2.4 Strata Compiler, Toolchain & Multi-Target GPU Integration
 
-Unlike conventional operating systems constrained by legacy C/POSIX ABIs, STRATA OS is co-designed with the existing **Strata compiler and toolchain** (layered nanopass lowering pipeline `Core 8 → Core 0`, unified arena and Perceus-style slab RC memory model, explicit `AoS/SoA` data layouts, zero internal FFI, `xray` lowering observability, and an **existing PTX code generator**).
+Unlike conventional operating systems constrained by legacy C/POSIX ABIs, STRATA OS is co-designed with—and implemented in—the existing **Strata compiler and toolchain** (layered nanopass lowering pipeline `Core 8 → Core 0`, unified arena and Perceus-style slab RC memory model, explicit `AoS/SoA` data layouts, zero internal FFI, `xray` lowering observability, and an **existing PTX code generator**).
 
-* **Multi-Target Artifacts (CPU + PTX):** A single verified Strata artifact can bundle both native CPU code (`Core 0`) and GPU kernels (`PTX`) generated from the same IR, allowing the `L2` scheduler to dispatch workloads across CPU, local GPU, or remote nodes seamlessly.
+* **Multi-Target Artifacts (CPU + GPU):** A single verified Strata artifact can bundle both native CPU code (`Core 0`) and GPU kernels (`PTX`, with future `SPIR-V` support for Vulkan devices) generated from the same IR, allowing the `L2` scheduler to dispatch workloads across CPU, simulated/local GPU, or remote nodes seamlessly.
 
 * **Static Effect & Capability Verification:** Dedicated nanopass stages **SHOULD** statically verify function compliance with the declared `Effect Model` (e.g., rejecting unauthorized I/O or shared-write operations in `Pure` artifacts) and derive required `capabilities` and `atomic_ops`.
 
 * **Ownership Alignment:** Compiler-level distinction between unique ownership (`rc == 1`, in-place reuse) and shared ownership (`rc > 1`) maps directly onto runtime `ExclusiveWrite` (`PrivateRW`) and immutable `SharedRO` (`Snapshot`) semantics.
 
-* **Layout-Aware Zero-Copy Transfers & PTX Memory Model:** Explicit `AoS/SoA` layouts map cleanly onto `MemoryRegion` descriptors for coalesced GPU access (`DeviceBound`) and zero-copy P2P DMA from NVMe to VRAM. PTX memory scopes (`.gpu`, `.sys`) and orderings (`.relaxed`, `.acq_rel`) map directly onto `AtomicCapabilityProfile`.
+* **Layout-Aware Zero-Copy Transfers & GPU Memory Model:** Explicit `AoS/SoA` layouts map cleanly onto `MemoryRegion` descriptors for coalesced GPU access (`DeviceBound`) and zero-copy P2P DMA from NVMe to VRAM. GPU memory scopes (e.g., PTX `.gpu`, `.sys`) and orderings (`.relaxed`, `.acq_rel`) map directly onto `AtomicCapabilityProfile`.
 
-* **Hosted vs. Bare-Metal GPU Execution Path:**
+* **Three-Stage GPU Execution Path:**
 
-  * *Hosted L2 Prototype (Linux/Windows):* An isolated `L2/L3` binding loads Strata-generated PTX directly via the **CUDA Driver API** (`cuModuleLoadData`, `cuLaunchKernel`), mapping `DeviceBound / Draining` to pinned memory and CUDA streams/events.
+  * *Development Simulator (`SimGPU` in `l1_sim`):* Enables fast, deterministic TDD and fault injection (`DeviceBound → Draining → Unbound`, `SoA` alignment, DMA `Poisoned`) on standard developer hardware without requiring a local NVIDIA GPU.
 
-  * *Bare-Metal STRATA OS:* Because PTX is a virtual ISA, bare-metal execution requires a PTX-to-SASS lowering stage and an isolated `L2/L3` driver managing GPU command queues and firmware via `1B Device I/O`.
+  * *Hosted Hardware Bindings:* An isolated `L2/L3` binding loads Strata-generated PTX via the **CUDA Driver API** (on NVIDIA hosts/remote nodes) or SPIR-V via **Vulkan Compute** (on Intel/AMD GPUs) without changing `L2` contracts.
+
+  * *Bare-Metal STRATA OS:* Requires a PTX/SPIR-V-to-native-ISA lowering stage and an isolated `L2/L3` driver managing GPU command queues and firmware via `1B Device I/O`.
 
 * **End-to-End Observability (`xray`):** Compiler lowering diagnostics (`xray`) extend into runtime observability by exposing the exact `ExecutionRequest`, `MemoryRegion`, and `HardwareGuaranteeProfile` contracts emitted for `L2`.
 
@@ -138,7 +140,7 @@ STRATA **MUST NOT** implement a global superuser (`root` / `SYSTEM`) with ambien
 
 To counter automated, AI-assisted vulnerability discovery, exploit synthesis, and rapid probing, STRATA embeds deterministic hardening mechanisms directly into `L1–L3` and the toolchain boundary (without placing non-deterministic ML models inside the TCB):
 
-1. **Proof-Carrying `Core 0` Verifier (Toolchain / `L2`):** A small, independent verifier at artifact load time checks type safety, `Pure` effect constraints, stack bounds, and signatures—removing the full compiler optimizer from the TCB.
+1. **Proof-Carrying `Core 0` Verifier (Toolchain / `L2`):** A small, independent verifier—implemented outside the Strata compiler codebase to prevent common-cause TCB bugs—checks type safety, `Pure` effect constraints, stack bounds, and signatures at artifact load time.
 
 2. **Capability-Gated High-Resolution Timers (`L1A / L2`):** To mitigate statistical side-channel oracles (cache, `SharedAtomic`, Spectre), execution contexts (especially `Pure`) **MUST NOT** access high-resolution CPU cycle counters (`RDTSC`/`CNTVCT`) without an explicit timing capability; by default they receive coarse or jittered time.
 
@@ -148,7 +150,7 @@ To counter automated, AI-assisted vulnerability discovery, exploit synthesis, an
 
 5. **Cryptographic Remote Attestation (`L3 → L2`):** Before registering a remote `ResourceBinding`, `L3` **SHOULD** verify hardware attestation (TPM/TEE, `L1/L2` image hash, IOMMU state). Unattested nodes are downgraded to the lowest trust profile.
 
-6. **Mandatory Scrubbing (`1B Memory`):** Transitions `Releasing → Released` and `DeviceBound → Draining → Unbound` (including CPU registers and VRAM buffers after PTX kernels) **MUST** zero memory before reuse.
+6. **Mandatory Scrubbing (`1B Memory`):** Transitions `Releasing → Released` and `DeviceBound → Draining → Unbound` (including CPU registers and VRAM buffers after GPU kernels) **MUST** zero memory before reuse.
 
 7. **Tamper-Evident Observability (`1B / L2`):** Security events (`Revoked`, `StaleToken` spikes, `Poisoned`, circuit-breaker trips) are written to an append-only ring in `1B` that no `L4` application or standard `L3` service can erase.
 
@@ -184,7 +186,7 @@ Passive read-only USB storage **MUST NOT** be used for authentication (an untrus
 
 * **Session & Domain Hotswap:** Logging into Machine B via `L3` issues fresh `WriteAuthorityGrant`s and increments `authority_epoch` in the `Domain Epoch Store`. If a sleeping Machine A later wakes and attempts to commit stale buffers, the commit point deterministically rejects them as `StaleToken`.
 
-* **`L4` Workspace Roaming (No Live CPU/GPU Migration):** Heavy workloads (e.g., PTX kernels on Machine A) continue running undisturbed while Machine B takes over only control, observation, and output-collection capabilities. STRATA intentionally avoids brittle live CPU/GPU register migration across heterogeneous hardware; for `Pure + Snapshot` workloads, expiring the old `Lease` and re-dispatching is preferred.
+* **`L4` Workspace Roaming (No Live CPU/GPU Migration):** Heavy workloads (e.g., GPU kernels on Machine A) continue running undisturbed while Machine B takes over only control, observation, and output-collection capabilities. STRATA intentionally avoids brittle live CPU/GPU register migration across heterogeneous hardware; for `Pure + Snapshot` workloads, expiring the old `Lease` and re-dispatching is preferred.
 
 * **Honest Physical Boundaries:** Offline uncommitted data on a powered-off machine reports `Unavailable` (alongside the last shared `Snapshot`); machines with a lower `HardwareGuaranteeProfile` automatically receive restricted capabilities per `Non-Escalation`.
 
@@ -216,7 +218,6 @@ StorageCapabilityProfile {
     hw_queue_isolation:    bool     // SR-IOV / hardware-isolated NVMe namespaces
     p2p_dma_capable:       bool     // Direct NVMe <-> GPU VRAM transfer
 }
-
 ```
 
 **Scheduler Rule (`L2`):** Before evaluating performance or placement hints, the scheduler **MUST** filter out all targets whose `HardwareGuaranteeProfile` fails to satisfy the minimum requirements in `ExecutionRequest.guarantee_profile`.
@@ -250,7 +251,6 @@ Write authority belongs to a logical **Write-Authority Domain**, not uncondition
 
 ```
 FencingToken = (authority_epoch: u64, generation: u64)
-
 ```
 
 Tokens are compared lexicographically: `(e1, g1) < (e2, g2)` if and only if `e1 < e2`, or (`e1 == e2` and `g1 < g2`).
@@ -275,7 +275,6 @@ WriteAuthorityGrant {
     lease:         Lease
     capabilities:  CapabilitySet
 }
-
 ```
 
 1. **`ExclusiveWrite`:**
@@ -317,7 +316,6 @@ WriteAuthorityGrant {
    ──► [Recovering] ──(Domain Epoch Store persists epoch+=1)──► [Idle]
              │
              └──(unrecoverable domain state)──► [Quarantined] ──► [Retired]
-
 ```
 
 ### 4.3 Multi-Dimensional `MemoryRegion` Model
@@ -396,7 +394,7 @@ Logical structure of an execution request (wire representations may vary by laye
 ExecutionRequest {
     request_id:        RequestId            // Stable across retries (deduplication & correlation)
     attempt_id:        AttemptId            // Unique per execution attempt (staging & diagnostics)
-    operation:         OperationRef         // Multi-target artifact (Core 0 CPU / PTX GPU)
+    operation:         OperationRef         // Multi-target artifact (Core 0 CPU / PTX / SPIR-V)
     data_regions:      List<DataRegionAccess>
     constraints:       ResourceConstraints  // Hardware, memory, and latency requirements
     guarantee_profile: HardwareGuaranteeProfile
@@ -413,7 +411,6 @@ DataRegionAccess {
     consistency_requirement: Snapshot(v) | Linearizable | BestEffort
     write_authority:         Option<WriteAuthorityGrant>  // Required for ReadWrite / Atomic
 }
-
 ```
 
 ### 4.7 Atomicity Boundary & Multi-Domain Transactions
@@ -477,11 +474,10 @@ ObjectSnapshot {
     fencing_token: (authority_epoch, generation)   // Deterministic crash ordering
     parent_hash:   Option<Hash>                    // Immutable version history
     total_size:    u64
-    layout_hint:   RawBytes | SoA(schema_hash)     // Compiler-known CPU/PTX layout
+    layout_hint:   RawBytes | SoA(schema_hash)     // Compiler-known CPU/GPU layout
     root_hash:     Hash                            // Out-of-band 16 KB Merkle root
     extents:       [ExtentRef { offset, len, placement_id, merkle_subtree }]
 }
-
 ```
 
 * **`Zone Commit Footer` (fsck-Free Recovery):** Every committed batch or ZNS zone terminates with a self-describing `Zone Commit Footer` (`domain_id`, `object_id`, `fencing_token`, 16 KB hashes). Uncommitted writes interrupted by power loss lack a valid footer and are ignored; even total loss of Track 1 indexes can be deterministically rebuilt by linearly scanning zone footers.
@@ -498,7 +494,7 @@ Operating strictly above the Raw Storage Engine with scoped `capabilities` (neve
 
   * *Level 1 (BeFS-Style Typed Attributes & Live Queries):* Lightweight, transactionally indexed key-value attributes updated atomically in the same `Fenced Commit` as the object payload. Dynamic "folders" are saved **Live Queries** over attributes (while heavy full-text or AI vector indexing runs asynchronously in `L3` to avoid slowing down commits).
 
-  * *Level 2 (Full `SoA` Schema):* Columnar tables known to the Strata compiler, enabling zero-serialization, compiled **`Pure` (CPU / PTX)** queries dispatched directly to the storage node.
+  * *Level 2 (Full `SoA` Schema):* Columnar tables known to the Strata compiler, enabling zero-serialization, compiled **`Pure` (CPU / GPU)** queries dispatched directly to the storage node.
 
 * **Optional Path View (`/dir/file`):** Traditional hierarchical directories for developer tools and compatibility are implemented purely as an `L3/L4` projection table (`parent_id → name → object_id`), never as a kernel VFS primitive.
 
@@ -508,57 +504,57 @@ The v0.2 architecture has been verified against an end-to-end heterogeneous work
 
 1. **Authority Issuance (`L4 → L3 → L2`):** `L3` authenticates the user/application (e.g., via Hardware USB Identity Ratchet) and issues scoped `capabilities` and `WriteAuthorityGrant`s downward into `L2`. `L1` never sees identities or policies.
 
-2. **Placement & Scheduling (`L2 → 1B`):** `L3` registers attested remote nodes downward into `L2` as `ResourceDescriptor`s. `L2` filters all candidates by `HardwareGuaranteeProfile` first, then selects CPU (`Core 0`), local GPU (`PTX`), or a remote node based on load and data transfer cost.
+2. **Placement & Scheduling (`L2 → 1B`):** `L3` registers attested remote nodes downward into `L2` as `ResourceDescriptor`s. `L2` filters all candidates by `HardwareGuaranteeProfile` first, then selects CPU (`Core 0`), local/simulated GPU, or a remote node based on load and data transfer cost.
 
 3. **Data Movement:** Local GPU transfers use `1B Device I/O` with IOMMU pinned exclusively to the target `MemoryRegion` (or zero-copy P2P DMA from NVMe `SoA` extents directly into VRAM). Remote transfers pass a zero-copy `MemoryRegion` handle and scoped capability via a `1B Communication` channel to an `L3` transport service, which handles encryption and networking.
 
 4. **Remote Enforcement & Partition Recovery:** On a remote node, `L3` verifies delegation and `Non-Escalation`, then submits local capabilities downward to `L2`. If the remote node becomes unreachable, `L3` reports `Unavailable` or `Uncertain` to `L2`; `Lease` expiration aborts the remote context, and `FencingToken` at the commit point guarantees that stale/zombie writes are rejected as `StaleToken`.
 
-## 7. Ordered Implementation Roadmap & Task Breakdown
+## 7. Implementation Strategy, Monorepo & Agile Vertical-Slice Plan
 
-Tasks are strictly ordered by execution dependency. Complete each phase before moving to the next to avoid building runtime layers on unstable contracts or unverified compiler output.
+### 7.1 Implementation Decisions
 
-### Phase 0 — Repository Hygiene & Agent Safeguards
+* **Self-Hosted in `Strata`:** All OS components (`contracts`, `l1_sim`, `l2_runtime`, `storage`, `l3_services`, `workloads`) are written in **Strata** itself, serving as a continuous real-world completeness and quality test for the compiler, arenas, `SoA` layouts, and slab RC.
+* **External TCB Verifier Exception:** The minimal load-time **`Core 0` Verifier** (`verifier/`, ~300–500 LOC) is implemented in a small external language (e.g., C or Python) so a bug in the Strata compiler cannot simultaneously mask a bug in the verifier.
+* **Simulator-First Development:** Daily development and TDD run on a **deterministic simulator (`l1_sim`)** emulating `SimGPU`, `SimZNS` (file-backed zones), `SimUSB`, and `SimNet` on standard multi-core developer laptops (e.g., 4C/8T CPU with integrated Vulkan GPU, no local NVIDIA GPU required). Real hardware bindings (Vulkan/SPIR-V, remote CUDA/PTX, VirtIO/NVMe) plug into the exact same `L2` contracts later.
 
-| ID | Task | Short Description |
-| :--- | :--- | :--- |
-| **`T0.1`** | **Audit commit `28fb15c`** | Manually review `git show 28fb15c` in `compiler/src/40_stmt_fn.core` to explain the `+18/-17` diff and replace fragile `g_tok_i + 1` indexing with explicit token lookup. |
-| **`T0.2`** | **Verify `E2002` truncation bug** | Run a negative `--ir-pipeline` test calling a nonexistent function to confirm whether first-character truncation in `31_diag.core:488` is truly fixed or only masked. |
-| **`T0.3`** | **Harden coding-agent workflow** | Add anti-loop rules to `AGENTS.md` / `CLAUDE.md` (separate *Review* from *Fix*, forbid commits during review) and implement a tool-call repetition circuit breaker in the harness. |
+### 7.2 Monorepo Layout
 
-### Phase 1 — Binary Contracts & ABI Freeze
+```text
+Strata/
+├── AGENTS.md                 # Anti-loop rules, Review/Fix separation, and TDD workflow
+├── specs/
+│   └── strata_v0.2_architecture.md
+├── compiler/                 # Existing nanopass toolchain (Core 8 → Core 0, PTX, xray)
+├── verifier/                 # Independent external Core 0 verifier (outside compiler TCB)
+├── os/
+│   ├── contracts/            # Shared types: MemoryRegion, FencingToken, ExecutionRequest
+│   ├── l1_sim/               # Deterministic simulator: clock, SimNet, SimZNS, SimGPU, SimUSB
+│   ├── l2_runtime/           # Scheduler, Write-Authority Domain, Scrubbing, Circuit Breaker
+│   ├── storage/              # Dual-Track Raw Storage Engine (KV/LSM + 16 KB extents + Zone Footer)
+│   └── l3_services/          # Identity (USB Ratchet), Domain Epoch Store, L3 Data/Catalog
+├── workloads/                # Golden Workloads (SoA + Pure) exercising the full vertical stack
+└── examples/                 # Existing language examples
+```
 
-| ID | Task | Short Description |
-| :--- | :--- | :--- |
-| **`T1.1`** | **Freeze `Core 0` / `PTX` → `L2` Artifact ABI** | Define the exact binary/metadata format emitted by the Strata compiler for multi-target artifacts (`Core 0` + `PTX`), `SoA` layouts, `Effect Model`, and `AtomicCapabilityProfile`. |
-| **`T1.2`** | **Freeze Raw Storage & Object Binary Layout** | Specify the byte-level format for `ObjectSnapshot`, out-of-band 16 KB Merkle trees, `ExtentRef`, `Zone Commit Footer`, and `Domain Epoch Store` superblock records. |
-| **`T1.3`** | **Freeze `USB Identity Ratchet` Wire Protocol** | Specify the Ed25519 + HKDF + `auth_gen` Challenge-Response packet format, 3-tier authority thresholds, clone-detection rules, and backup key revocation flow. |
+### 7.3 Agile TDD Definition of Done (Per Vertical Slice)
 
-### Phase 2 — Compiler Hardening (TCB Boundary)
+Every vertical slice delivers **one end-to-end feature across the full stack** and must pass five mandatory quality gates:
 
-| ID | Task | Short Description |
-| :--- | :--- | :--- |
-| **`T2.1`** | **Build independent `Core 0` Verifier** | Implement a small, standalone load-time verifier checking type safety, `Pure` effect compliance (no unauthorized I/O), and stack bounds independently of compiler optimization passes. |
-| **`T2.2`** | **Emit `ExecutionRequest` Metadata Pass** | Add a lowering pass in `Strata` that automatically generates `ExecutionRequest` and `DataRegionAccess` descriptors from source annotations and `SoA` layouts. |
-| **`T2.3`** | **Differential Fuzzing & TCB Mutation Testing** | Set up automated `CPU vs. PTX` differential fuzzing for `Pure` functions and targeted mutation testing on TCB paths (`rc == 1` slab RC reuse, `Pure` verifier). |
+1. **Red (Contract as Test):** Write failing inline tests and state-machine invariants first (e.g., reading a `Poisoned` region must fail; `Pure` functions cannot hold I/O capabilities).
+2. **Green (Minimal Vertical Implementation):** Implement the smallest end-to-end slice across compiler, runtime, and workload (fixing any language/compiler gaps uncovered in the process).
+3. **IR Invariants & `xray`:** Verify `Core 8 → Core 0` lowering via internal pass checkers and the external `verifier/`, and inspect `SoA` layout / slab RC reuse paths in `xray`.
+4. **Targeted TCB Mutation Testing:** Run mutation tests on security-critical paths introduced in the slice (`FencingToken` checks, `rc == 1` reuse, `Integrity == Poisoned`, capability checks). Surviving mutants require new tests.
+5. **Deterministic Seed Replay:** For slices touching `l1_sim`, run multi-threaded randomized fault-injection runs (e.g., 1,000 seeds) and pin any discovered failure seed as a permanent regression test.
 
-### Phase 3 — Deterministic Simulator & Hosted L2 Vertical Slice
+### 7.4 Vertical-Slice Roadmap (Sprint 0 + Slices 1–5 + Bare-Metal)
 
-| ID | Task | Short Description |
-| :--- | :--- | :--- |
-| **`T3.1`** | **Build Deterministic `L2` Fault Simulator** | Create a seed-reproducible simulator mutating event order (`Lease` expiry, `Revoked`, partitions, `Domain Epoch Store` failover, `Poisoned`) to verify all `L2` state-machine invariants. |
-| **`T3.2`** | **Implement Hosted `L2` Runtime (CPU Binding)** | Build a thin hosted `L2` runtime over Linux/Windows implementing `MemoryRegion`, `Write-Authority Domain`, `FencingToken`, probing circuit breakers, and local `Core 0` CPU execution. |
-| **`T3.3`** | **Add Local GPU Binding (`PTX` via CUDA API)** | Wire the existing Strata `PTX` generator into `L2` using the CUDA Driver API (`cuModuleLoadData`, `cuLaunchKernel`), mapping `DeviceBound / Draining` to pinned memory and streams. |
-| **`T3.4`** | **Add Remote Node Binding (`L3` Transport)** | Connect a second host process via an `L3` transport service registering a `ResourceDescriptor` downward into `L2`, enforcing `Non-Escalation` and local `Revoked`. |
-| **`T3.5`** | **Prototype Dual-Track Raw Storage Engine** | Implement Track 1 (KV/LSM) + Track 2 (16 KB Merkle extents) over a loopback raw block/ZNS device, verifying crash recovery via `Zone Commit Footer` without `fsck`. |
-| **`T3.6`** | **Prototype `USB Identity Ratchet` & Hotswap** | Implement `L3` authentication using a FIDO2/YubiKey or software Secure Element mock, testing session hotswap (`authority_epoch` bump) and instant unplug `Revoked`. |
-| **`T3.7`** | **End-to-End `CPU → GPU → Remote` Fault Test** | Run a full Strata `SoA` workload across CPU, PTX GPU, and remote node while injecting network partitions, `StaleToken` commits, DMA `Poisoned` faults, and `Revoked`. |
-
-### Phase 4 — Bare-Metal Foundation (QEMU + VirtIO)
-
-| ID | Task | Short Description |
-| :--- | :--- | :--- |
-| **`T4.1`** | **Implement Minimal `1A / 1B / 1C` on QEMU** | Build the bare-metal CPU foundation (`1A` boot/MMU/clocks, `1B` memory/resource/VirtIO `Device I/O`/lock-free queues, `1C` CPU contexts & shadow stack) on QEMU + VirtIO. |
-| **`T4.2`** | **Signed A/B Boot & Rootless `Init`** | Implement the signed raw A/B boot partition (LBA 0) and one-time `Init` bootstrapper that partitions hardware capabilities to `L2/L3` and destroys its root key. |
-| **`T4.3`** | **Port `L2` Runtime & Raw Storage Engine** | Move the simulator-verified `L2` runtime and Dual-Track Raw Storage Engine onto bare-metal `1B` VirtIO/NVMe queues with IOMMU isolation. |
-| **`T4.4`** | **Port Core `L3` Services** | Deploy `L3` Networking, Discovery/Attestation, USB Identity, and the Query & Projection Layer (Live Queries + optional `/dir/file` path view) over the bare-metal foundation. |
+| Slice | Vertical Goal (End-to-End Feature) | Layers Touched | TDD Acceptance Criteria |
+| ----- | ----- | ----- | ----- |
+| **Sprint 0: Hygiene & Quality Gate** | Audit commit `28fb15c` (`40_stmt_fn.core`), verify/fix `E2002` truncation (`31_diag.core:488`), add anti-loop `AGENTS.md` + harness circuit breaker, set up monorepo and single-command test/mutation runner. | `compiler/`, `AGENTS.md`, CI | Negative `E2002` test green; zero agent loops; single command runs inline tests, IR invariants, and TCB mutations. |
+| **Slice 1: `Pure` on Local CPU** | First *Golden Workload* (`SoA` filter/aggregation) compiles with `ExecutionRequest` metadata, passes external `Core 0` verifier, and runs in `l2_runtime` on `MemoryRegion` (`Allocated → Active → Releasing → Released` + scrubbing). | `compiler` → `verifier` → `l2_runtime` → `workloads` | Output buffer zeroed after `Released`; returns `Done`; unauthorized I/O in `Pure` rejected by `verifier/`. |
+| **Slice 2: `ExclusiveWrite` + `FencingToken`** | Two contexts contend for write authority in one domain while `Domain Epoch Store` bumps `authority_epoch` and `l1_sim` injects latency/delays. | `contracts` → `l1_sim` → `l2_runtime` → `l3_services` | Stale commit deterministically returns `StaleToken`; failure scenario 100% reproducible from a single seed. |
+| **Slice 3: Simulated GPU (`DeviceBound`) + `Poisoned`** | Same `SoA` *Golden Workload* dispatched by `L2` between CPU and `SimGPU` using `HardwareGuaranteeProfile`. | `compiler` (meta/PTX) → `l1_sim` (`SimGPU`) → `l2_runtime` | Clean `Bound → Draining → Unbound` lifecycle; injected DMA fault marks `Poisoned` and blocks all subsequent reads. |
+| **Slice 4: Raw Storage 16 KB + Power-Loss Recovery** | Persist Slice 1 output to file-backed `SimZNS` as aligned extents with out-of-band 16 KB Merkle tree and `Zone Commit Footer`. | `l1_sim` (`SimZNS`) → `storage` → `l2_runtime` | Mid-write power-loss retains previous `Snapshot`; wiping Track 1 index and scanning footers recovers 100% of data; bit-flip triggers slice-level `Poisoned`. |
+| **Slice 5: Two-Node Hotswap + Emulated `USB Ratchet`** | Two local processes (Node A & Node B on `localhost`) perform Session Hotswap and domain handover via emulated `SimUSB` (`auth_gen`). | `l1_sim` (`SimNet` + `SimUSB`) → `l2_runtime` → `l3_services` | Takeover on Node B fences Node A (`StaleToken`); cloned `auth_gen` or USB unplug triggers instant local `Revoked`. |
+| **Phase 4: Bare-Metal Foundation (QEMU + VirtIO)** | Implement minimal `1A / 1B / 1C`, signed A/B boot partition, and rootless `Init` on QEMU + VirtIO; port verified `l2_runtime`, `storage`, and `l3_services` onto bare-metal queues and real hardware bindings (Vulkan/SPIR-V, remote CUDA/PTX). | `1A / 1B / 1C`, `Init`, `l2_runtime`, `storage`, `l3_services` | Boots rootless on QEMU; passes the full Slice 1–5 regression suite over VirtIO/NVMe queues. |
